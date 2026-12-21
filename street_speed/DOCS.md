@@ -7,7 +7,8 @@ Measures the speed of cars crossing the Over-Garage camera's view and saves a pi
 - **crack_distance_ft**: distance between the two road cracks. Every speed scales with it.
 - **alert_mph**: cars at or above this are counted as "over".
 - **keep_pictures_days**: older pictures are deleted. 0 turns pictures off. The list of speeds is always kept.
-- **min_sun_elevation**: pauses near dark. It has not been tested at night.
+- **min_sun_elevation**: pauses when the sun is lower than this, in degrees. Low sun, headlights and shadows cause false readings.
+- **pause_while_on**: an entity that pauses measuring while it is on, such as the light show switch. Leave empty to never pause.
 - **stream_url**: optional. A full video address to use instead of Blue Iris, such as the camera's own low-resolution stream.
 
 ## Where things are

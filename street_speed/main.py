@@ -223,16 +223,31 @@ class HomeAssistant:
 
 
 class Daylight:
+    """Says whether to watch: only in daylight, and not while the light show is on."""
     def __init__(self):
-        self.ok, self.next = True, 0
+        self.ok, self.next, self.why = True, 0, ""
+
+    def _state(self, entity):
+        return api(f"/core/api/states/{entity}")
 
     def __call__(self):
         if TOKEN and time.time() > self.next:
-            self.next = time.time() + 300
+            self.next = time.time() + 60
             try:
-                self.ok = api("/core/api/states/sun.sun")["attributes"]["elevation"] >= OPT["min_sun_elevation"]
+                if self._state("sun.sun")["attributes"]["elevation"] < OPT["min_sun_elevation"]:
+                    self.ok, self.why = False, "Paused until daylight"
+                    return self.ok
             except Exception as e:                                    # keep the last answer
                 log("Could not read the sun position:", type(e).__name__)
+                return self.ok
+            pause = (OPT.get("pause_while_on") or "").strip()
+            on = False
+            if pause:
+                try:
+                    on = self._state(pause)["state"] == "on"
+                except Exception as e:                                # missing entity: don't pause
+                    log(f"Could not read {pause}:", type(e).__name__)
+            self.ok, self.why = (False, "Paused during the light show") if on else (True, "")
         return self.ok
 
 
@@ -367,7 +382,7 @@ def main():
     while True:
         ha.roll()
         if not daylight():
-            ha.status("Paused until daylight")
+            ha.status(daylight.why)
             time.sleep(60)
             continue
         tracker = SpeedTracker("calibration.json", OPT["crack_distance_ft"])

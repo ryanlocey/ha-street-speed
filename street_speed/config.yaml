@@ -1,5 +1,5 @@
 name: Street Speed
-version: "1.0.3"
+version: "1.0.4"
 slug: street_speed
 description: Measures the speed of passing cars using the Over-Garage camera
 arch:
@@ -23,7 +23,8 @@ options:
   crack_distance_ft: 55
   alert_mph: 35
   keep_pictures_days: 30
-  min_sun_elevation: 3
+  min_sun_elevation: 6
+  pause_while_on: input_boolean.holiday_show
 schema:
   blueiris_host: str
   blueiris_port: port
@@ -38,3 +39,4 @@ schema:
   alert_mph: int(5,90)
   keep_pictures_days: int(0,365)
   min_sun_elevation: int(-10,45)
+  pause_while_on: str?
