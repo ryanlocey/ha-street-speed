@@ -1,0 +1,21 @@
+# Street Speed
+
+Measures the speed of cars crossing the Over-Garage camera's view and saves a picture of each one.
+
+## Settings
+- **username / password**: a Blue Iris login that can view the camera.
+- **crack_distance_ft**: distance between the two road cracks. Every speed scales with it.
+- **alert_mph**: cars at or above this are counted as "over".
+- **keep_pictures_days**: older pictures are deleted. 0 turns pictures off. The list of speeds is always kept.
+- **min_sun_elevation**: pauses near dark. It has not been tested at night.
+- **stream_url**: optional. A full video address to use instead of Blue Iris, such as the camera's own low-resolution stream.
+
+## Where things are
+- The "Street Speed" device in Home Assistant (under MQTT)
+- Files: the `share` folder, then `street_speed`: `speeds.csv` and `pictures`
+- MQTT topic `street_speed/car` gets one message per car, for automations
+
+## Limits
+- Speeds are estimates for your own interest, not for enforcement.
+- If the camera moves or its view changes, it must be recalibrated.
+- Two cars crossing together are skipped, not guessed.
