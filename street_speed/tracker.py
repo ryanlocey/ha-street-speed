@@ -103,23 +103,42 @@ class SpeedTracker:
     def _measure(self, pts):
         p = np.array(pts, float)
         span = self.hi - self.lo
-        speeds = []
         if p[:, 1].min() > self.hi or p[:, 2].max() < self.lo:
             return None                                   # never entered the measured stretch
+        fits, why = [], "did not cross the whole stretch"
         for e in (0, 1):
             x = p[:, 1 + e]
             ok = (x > self.lo) & (x < self.hi)
             if ok.sum() < 5 or np.ptp(x[ok]) < 0.75 * span:
-                return self._no("did not cross the whole stretch")
+                fits.append(None)
+                continue
             t = p[ok, 0] - p[ok, 0][0]
             ft = np.interp(x[ok], self.ruler[e][0], self.ruler[e][1])
-            slope, icpt = np.polyfit(t, ft, 1)
-            if np.sqrt(np.mean((slope * t + icpt - ft) ** 2)) > 1.5:
-                return self._no("did not move smoothly")
-            speeds.append(slope * FT_S_TO_MPH)
-        a, b = speeds
-        if a * b <= 0 or abs(abs(a) - abs(b)) > 0.12 * max(abs(a), abs(b)):
-            return self._no("front and back disagreed")
+            # A vehicle's own shadow can join or leave one end of it, so that end jumps.
+            # Fit a straight line, drop points far off it, fit again.
+            keep = np.ones(len(t), bool)
+            for _ in range(3):
+                slope, icpt = np.polyfit(t[keep], ft[keep], 1)
+                keep = np.abs(slope * t + icpt - ft) < 2.0
+                if keep.sum() < 5:
+                    break
+            good = (keep.sum() >= 5 and keep.mean() >= 0.6 and np.ptp(x[ok][keep]) >= 0.6 * span
+                    and np.sqrt(np.mean((slope * t[keep] + icpt - ft[keep]) ** 2)) <= 1.0)
+            if not good:
+                why = "did not move smoothly"
+                fits.append(None)
+                continue
+            fits.append((slope * FT_S_TO_MPH, keep.mean()))
+        if fits[0] and fits[1]:
+            a, b = fits[0][0], fits[1][0]
+            if a * b <= 0 or abs(abs(a) - abs(b)) > 0.12 * max(abs(a), abs(b)):
+                if min(fits[0][1], fits[1][1]) >= 0.95:
+                    return self._no("front and back disagreed")
+                a = b = (fits[0] if fits[0][1] > fits[1][1] else fits[1])[0]   # trust the cleaner end
+        elif fits[0] or fits[1]:
+            a = b = (fits[0] or fits[1])[0]                                       # only one end was clean
+        else:
+            return self._no(why)
         mid = (p[:, 1] + p[:, 2]) / 2
         near = (mid > 380) & (mid < 620)
         if not near.any():
