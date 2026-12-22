@@ -9,13 +9,18 @@ FT_S_TO_MPH = 15 / 22
 
 
 class SpeedTracker:
-    def __init__(self, calibration, distance_ft=55.0):
+    # Vehicles in the near lane sit lower in the picture. In the measured picture size, the bottom of a
+    # far-lane vehicle is at about 319-327 and a near-lane one at about 346. Between the two is the split.
+    LANE_SPLIT_Y = 337
+
+    def __init__(self, calibration, far_lane_ft=55.0, near_lane_ft=None):
         c = json.load(open(calibration))
         self.w, self.h = c["measured_width"], c["measured_height"]
         self.y0, self.y1 = c["band"]
         self.lo, self.hi = c["window"]
         self.horizon, self.k = c["horizon_y"], c["k"]
-        self.scale = distance_ft / c["calibrated_distance_ft"]
+        near_lane_ft = far_lane_ft if near_lane_ft is None else near_lane_ft
+        self.scale = {"far": far_lane_ft / c["calibrated_distance_ft"], "near": near_lane_ft / c["calibrated_distance_ft"]}
         self.ruler = [np.array(c[n]).T for n in ("ruler_left", "ruler_right")]
         self.samples = deque(maxlen=25)
         self.bg = None
@@ -144,9 +149,11 @@ class SpeedTracker:
         if not near.any():
             return self._no("no clear view")
         bottom = float(np.median(p[near, 3]))
-        mph = self.k * (abs(a) + abs(b)) / 2 / (bottom - self.horizon) * self.scale
+        lane = "near" if bottom >= self.LANE_SPLIT_Y else "far"
+        mph = self.k * (abs(a) + abs(b)) / 2 / (bottom - self.horizon) * self.scale[lane]
         if not 3 <= mph <= 90:
             return self._no("impossible speed")
         return {"mph": round(float(mph), 1),
                 "direction": "right to left" if a > 0 else "left to right",
+                "lane": lane,
                 "time": float(p[near, 0].mean())}

@@ -4,7 +4,7 @@ Measures the speed of cars crossing the Over-Garage camera's view and saves a pi
 
 ## Settings
 - **username / password**: a Blue Iris login that can view the camera.
-- **crack_distance_ft**: distance between the two road cracks. Every speed scales with it.
+- **far_lane_ft / near_lane_ft**: distance between the two road cracks along where the tires run in each lane. Speeds in that lane scale with it. (crack_distance_ft is no longer used.)
 - **alert_mph**: cars at or above this are counted as "over".
 - **keep_pictures_days**: older pictures are deleted. 0 turns pictures off. The list of speeds is always kept.
 - **min_sun_elevation**: pauses when the sun is lower than this, in degrees. Low sun, headlights and shadows cause false readings.

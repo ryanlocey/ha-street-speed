@@ -203,7 +203,7 @@ class HomeAssistant:
         self.speeds.append(r["mph"])
         self._save()
         pic = self._picture(r, when)
-        msg = json.dumps({"mph": r["mph"], "direction": r["direction"], "picture": pic, "measured_at": when.isoformat(timespec="seconds"),
+        msg = json.dumps({"mph": r["mph"], "direction": r["direction"], "lane": r["lane"], "picture": pic, "measured_at": when.isoformat(timespec="seconds"),
                           "over_alert_speed": r["mph"] >= OPT["alert_mph"]})
         self.c.publish(f"{BASE}/last", msg, qos=1, retain=True)
         self.c.publish(f"{BASE}/car", msg, qos=1, retain=False)      # one message per car, for automations
@@ -215,11 +215,11 @@ class HomeAssistant:
             with open(path, "a", newline="") as f:
                 w = csv.writer(f)
                 if new:
-                    w.writerow(["time", "mph", "direction", "picture"])
-                w.writerow([when.strftime("%Y-%m-%d %H:%M:%S"), r["mph"], r["direction"], pic])
+                    w.writerow(["time", "mph", "direction", "lane", "picture"])
+                w.writerow([when.strftime("%Y-%m-%d %H:%M:%S"), r["mph"], r["direction"], r["lane"], pic])
         except OSError as e:
             log("Could not write the log file:", e)
-        log(f"{r['mph']} mph, {r['direction']}")
+        log(f"{r['mph']} mph, {r['direction']}, {r['lane']} lane")
 
 
 class Daylight:
@@ -385,7 +385,7 @@ def main():
             ha.status(daylight.why)
             time.sleep(60)
             continue
-        tracker = SpeedTracker("calibration.json", OPT["crack_distance_ft"])
+        tracker = SpeedTracker("calibration.json", OPT.get("far_lane_ft", 54.4), OPT.get("near_lane_ft", 55.0))
         began = time.monotonic()
         try:
             why = watch(ha, daylight, tracker)
