@@ -197,6 +197,11 @@ class HomeAssistant:
             "count": len(s), "average": round(sum(s) / len(s), 1) if s else None,
             "fastest": max(s) if s else None, "over": sum(v >= OPT["alert_mph"] for v in s)}), qos=1, retain=True)
 
+    @staticmethod
+    def notify_mph():
+        """Speed at which a phone alert is worth sending: the alert speed plus notify_over_percent."""
+        return round(OPT["alert_mph"] * (1 + OPT.get("notify_over_percent", 10) / 100), 1)
+
     def car(self, r):
         self.roll()
         when = datetime.now().astimezone()
@@ -204,7 +209,8 @@ class HomeAssistant:
         self._save()
         pic = self._picture(r, when)
         msg = json.dumps({"mph": r["mph"], "direction": r["direction"], "lane": r["lane"], "picture": pic, "measured_at": when.isoformat(timespec="seconds"),
-                          "over_alert_speed": r["mph"] >= OPT["alert_mph"]})
+                          "over_alert_speed": r["mph"] >= OPT["alert_mph"],
+                          "notify": r["mph"] >= self.notify_mph(), "notify_mph": self.notify_mph()})
         self.c.publish(f"{BASE}/last", msg, qos=1, retain=True)
         self.c.publish(f"{BASE}/car", msg, qos=1, retain=False)      # one message per car, for automations
         self.today()
