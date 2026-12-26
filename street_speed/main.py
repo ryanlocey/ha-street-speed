@@ -3,22 +3,34 @@ import csv
 import http.client
 import json
 import os
+import queue
 import shutil
 import socket
+import threading
 import time
 import urllib.parse
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta
 
 import av
 import cv2
 import paho.mqtt.client as mqtt
 
+import extras
 from tracker import SpeedTracker
 
-OPT = json.load(open(os.environ.get("OPTIONS_FILE", "/data/options.json")))
-DATA = os.environ.get("DATA_DIR", "/data")
-SHARE = os.path.join(os.environ.get("SHARE_DIR", "/share"), "street_speed")
+HERE = os.path.dirname(os.path.abspath(__file__))
+# As a Home Assistant app, everything lives in /data and /share. Run on its own (on the Blue Iris PC,
+# say) it keeps options.json, its data and its pictures next to this file.
+ALONE = not os.path.isdir("/data")
+OPT = json.load(open(os.environ.get("OPTIONS_FILE") or ("/data/options.json" if not ALONE else os.path.join(HERE, "options.json"))))
+DATA = os.environ.get("DATA_DIR") or ("/data" if not ALONE else os.path.join(HERE, "data"))
+SHARE = os.path.join(os.environ.get("SHARE_DIR") or ("/share" if not ALONE else HERE), "street_speed")
+os.makedirs(DATA, exist_ok=True)
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+HA_URL, HA_TOKEN = (OPT.get("ha_url") or "").rstrip("/"), OPT.get("ha_token") or ""
+CAN_ASK_HA = bool(TOKEN or (HA_URL and HA_TOKEN))
 BASE = "street_speed"
 LOOK_FPS = 13          # half the camera's pictures: just as accurate, easier on the Pi
 
@@ -44,6 +56,16 @@ class LocalSocket(http.client.HTTPConnection):
 
 
 def api(path):
+    """GET from the Supervisor, or straight from Home Assistant when running on another computer."""
+    if not TOKEN and HA_URL and HA_TOKEN:
+        if not path.startswith("/core/"):
+            raise ApiError("only Home Assistant itself can be asked from another computer")
+        req = urllib.request.Request(HA_URL + path.removeprefix("/core"), headers={"Authorization": f"Bearer {HA_TOKEN}"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as a:
+                return json.load(a)
+        except urllib.error.HTTPError as e:
+            raise ApiError(f"{e.code} {e.reason}") from None
     sock = os.environ.get("SUPERVISOR_SOCKET", "").removeprefix("unix://")
     use_socket = bool(sock) and os.path.exists(sock)
     c = LocalSocket(sock) if use_socket else http.client.HTTPConnection("supervisor", timeout=10)
@@ -66,9 +88,9 @@ def mqtt_details():
     """Settings typed in by hand win; otherwise ask Home Assistant, and wait until it knows."""
     if os.environ.get("MQTT_HOST"):
         return {"host": os.environ["MQTT_HOST"], "port": int(os.environ.get("MQTT_PORT", 1883))}
-    if OPT.get("mqtt_username"):
-        return {"host": OPT.get("mqtt_host") or "core-mosquitto", "port": 1883,
-                "username": OPT["mqtt_username"], "password": OPT.get("mqtt_password", "")}
+    if OPT.get("mqtt_username") or ALONE:
+        return {"host": OPT.get("mqtt_host") or "core-mosquitto", "port": int(OPT.get("mqtt_port") or 1883),
+                "username": OPT.get("mqtt_username") or "", "password": OPT.get("mqtt_password", "")}
     told = False
     while True:
         try:
@@ -90,6 +112,9 @@ class HomeAssistant:
         "average": ("Average speed today", "mph", "mdi:speedometer-medium", "{{ value_json.average }}", "today"),
         "fastest": ("Fastest car today", "mph", "mdi:speedometer", "{{ value_json.fastest }}", "today"),
         "over": ("Cars over alert speed today", "cars", "mdi:car-speed-limiter", "{{ value_json.over }}", "today"),
+        "p85": ("85% of cars at or under today", "mph", "mdi:speedometer-slow", "{{ value_json.p85 }}", "today"),
+        "show_vehicles": ("Show watchers tonight", "vehicles", "mdi:car-side", "{{ value_json.vehicles }}", "show"),
+        "show_people": ("People watching the show tonight", "people", "mdi:account-group", "{{ value_json.people }}", "show"),
         "status": ("Status", None, "mdi:cctv", "{{ value }}", "status"),
     }
 
@@ -102,10 +127,39 @@ class HomeAssistant:
             self.c.tls_set()
         self.c.will_set(f"{BASE}/available", "offline", retain=True)
         self.c.on_connect = self._connected
+        self.c.on_message = self._message
         self.day, self.speeds = self._load()
+        self.show = self._load_show()
         self.status_now = "Starting"
+        self.ai_url = (OPT.get("ai_url") or "").strip() or (
+            f"http://{OPT.get('blueiris_host') or 'localhost'}:32168" if not OPT.get("stream_url") else "")
+        self.ai_told = 0.0
+        self.chart_due, self.chart_at = True, 0.0
+        self.jobs = queue.Queue()
+        threading.Thread(target=self._worker, daemon=True).start()
         self.c.connect_async(s["host"], int(s["port"]))
         self.c.loop_start()
+
+    # Slow work (asking the AI, drawing the chart) happens here, so the camera is never kept waiting.
+    def _worker(self):
+        while True:
+            job, *args = self.jobs.get()
+            try:
+                getattr(self, job)(*args)
+            except Exception as e:
+                log(f"Problem in {job}:", type(e).__name__, e)
+            finally:
+                self.jobs.task_done()
+
+    def car(self, r):
+        self.jobs.put(("_car", r))
+
+    def roll(self):
+        self.jobs.put(("_roll",))
+
+    def tick(self):
+        """Once a minute: redraw the chart if new cars came in."""
+        self.jobs.put(("_tick",))
 
     def _connected(self, c, userdata, flags, code, props):
         if code.is_failure:
@@ -127,9 +181,17 @@ class HomeAssistant:
             "name": "Last car picture", "unique_id": f"{BASE}_picture", "default_entity_id": f"image.{BASE}_picture",
             "image_topic": f"{BASE}/picture", "content_type": "image/jpeg", "device": dev,
             "availability_topic": f"{BASE}/available"}), qos=1, retain=True)
+        c.publish(f"homeassistant/image/{BASE}/chart/config", json.dumps({
+            "name": "Speeds chart", "unique_id": f"{BASE}_chart", "default_entity_id": f"image.{BASE}_chart",
+            "image_topic": f"{BASE}/chart", "content_type": "image/png", "device": dev,
+            "availability_topic": f"{BASE}/available"}), qos=1, retain=True)
         c.publish(f"{BASE}/available", "online", qos=1, retain=True)
         self.today()
+        self._show_publish()
         c.publish(f"{BASE}/status", self.status_now, retain=True)
+        if OPT.get("watchers_topic", "show/watchers"):
+            c.subscribe(OPT.get("watchers_topic", "show/watchers"), qos=1)
+        self.chart_due = True
 
     def status(self, text):
         if text != self.status_now:
@@ -148,13 +210,73 @@ class HomeAssistant:
             pass
         return now, []
 
-    def roll(self):
+    def _roll(self):
         now = datetime.now().strftime("%Y-%m-%d")
         if now != self.day:
             self.day, self.speeds = now, []
             self._save()
             self.today()
             self._tidy()
+            self.chart_due = True
+        if self.show["night"] != self._night():
+            self.show = {"night": self._night(), "vehicles": 0, "people": 0, "last": None}
+            self._show_save()
+            self._show_publish()
+
+    def _tick(self):
+        self._roll()
+        if self.chart_due and time.time() - self.chart_at > 600:
+            self.chart_due, self.chart_at = False, time.time()
+            cars = extras.read_cars(f"{SHARE}/speeds.csv", days=7)
+            png = extras.draw_chart(cars, OPT.get("speed_limit_mph", 20), OPT["alert_mph"])
+            self.c.publish(f"{BASE}/chart", png, retain=True)
+
+    # ---------- show watchers, counted from Blue Iris's messages ----------
+    @staticmethod
+    def _night():
+        """A show night runs noon to noon, so after midnight still counts as the same night."""
+        return (datetime.now() - timedelta(hours=12)).strftime("%Y-%m-%d")
+
+    def _load_show(self):
+        try:
+            d = json.load(open(f"{DATA}/show.json"))
+            if d["night"] == self._night():
+                return d
+        except (OSError, ValueError, KeyError):
+            pass
+        return {"night": self._night(), "vehicles": 0, "people": 0, "last": None}
+
+    def _show_save(self):
+        tmp = f"{DATA}/show.tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.show, f)
+        os.replace(tmp, f"{DATA}/show.json")
+
+    def _show_publish(self):
+        self.c.publish(f"{BASE}/show", json.dumps(self.show), qos=1, retain=True)
+
+    def _message(self, c, userdata, msg):
+        self.jobs.put(("_watcher", msg.payload.decode("utf-8", "replace")))
+
+    def _watcher(self, text):
+        """Blue Iris says what it saw, like "car:90%" or "person:85%"."""
+        pause = (OPT.get("pause_while_on") or "").strip()
+        if pause and CAN_ASK_HA:
+            try:
+                if api(f"/core/api/states/{pause}")["state"] != "on":
+                    return                                    # only count while the show is on
+            except Exception as e:
+                log(f"Could not read {pause}:", type(e).__name__)
+        self._roll()
+        text = text.lower()
+        kind = "people" if "person" in text else "vehicles" if any(w in text for w in ("car", "truck", "bus", "vehicle", "motorcycle")) else None
+        if not kind:
+            return
+        self.show[kind] += 1
+        self.show["last"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._show_save()
+        self._show_publish()
+        log(f"Show watcher: {kind[:-1] if kind == 'vehicles' else 'person'} ({self.show['vehicles']} vehicles, {self.show['people']} people tonight)")
 
     def _save(self):
         tmp = f"{DATA}/today.tmp"
@@ -172,12 +294,28 @@ class HomeAssistant:
         except OSError:
             pass
 
-    def _picture(self, r, when):
-        """Save the car's picture, show it in Home Assistant, and return its file name."""
-        if r.get("picture") is None or not OPT["keep_pictures_days"]:
-            return ""
+    @staticmethod
+    def _jpg(r):
+        if r.get("picture") is None:
+            return None
         ok, jpg = cv2.imencode(".jpg", r["picture"], [cv2.IMWRITE_JPEG_QUALITY, 90])
-        if not ok:
+        return jpg if ok else None
+
+    def _kind(self, jpg):
+        """What CodeProject.AI on the Blue Iris PC says the vehicle is, if it can be reached."""
+        if not self.ai_url or self.ai_url == "off" or jpg is None:
+            return None
+        try:
+            return extras.ai_type(self.ai_url, jpg.tobytes())
+        except Exception as e:
+            if time.time() - self.ai_told > 3600:
+                log(f"Could not ask the AI at {self.ai_url} for the vehicle type:", type(e).__name__, e)
+                self.ai_told = time.time()
+            return None
+
+    def _picture(self, r, when, jpg):
+        """Save the car's picture, show it in Home Assistant, and return its file name."""
+        if jpg is None or not OPT["keep_pictures_days"]:
             return ""
         self.c.publish(f"{BASE}/picture", jpg.tobytes(), retain=True)
         way = "R-to-L" if r["direction"] == "right to left" else "L-to-R"
@@ -195,37 +333,61 @@ class HomeAssistant:
         s = self.speeds
         self.c.publish(f"{BASE}/today", json.dumps({
             "count": len(s), "average": round(sum(s) / len(s), 1) if s else None,
-            "fastest": max(s) if s else None, "over": sum(v >= OPT["alert_mph"] for v in s)}), qos=1, retain=True)
+            "fastest": max(s) if s else None, "over": sum(v >= OPT["alert_mph"] for v in s),
+            "p85": extras.p85(s)}), qos=1, retain=True)
 
     @staticmethod
     def notify_mph():
         """Speed at which a phone alert is worth sending: the alert speed plus notify_over_percent."""
         return round(OPT["alert_mph"] * (1 + OPT.get("notify_over_percent", 10) / 100), 1)
 
-    def car(self, r):
-        self.roll()
+    def _car(self, r):
+        self._roll()
         when = datetime.now().astimezone()
+        jpg = self._jpg(r)
+        kind, color = self._kind(jpg), r.get("color")
+        if kind in ("bicycle", "person") and r["mph"] < 20:
+            log(f"Not counted: a {kind} at {r['mph']} mph")
+            self._csv(when, r, "", kind, color)
+            return
         self.speeds.append(r["mph"])
         self._save()
-        pic = self._picture(r, when)
-        msg = json.dumps({"mph": r["mph"], "direction": r["direction"], "lane": r["lane"], "picture": pic, "measured_at": when.isoformat(timespec="seconds"),
+        pic = self._picture(r, when, jpg)
+        what = " ".join(x for x in (color, kind) if x) or None
+        msg = json.dumps({"mph": r["mph"], "direction": r["direction"], "lane": r["lane"], "picture": pic,
+                          "measured_at": when.isoformat(timespec="seconds"), "type": kind, "color": color, "vehicle": what,
                           "over_alert_speed": r["mph"] >= OPT["alert_mph"],
                           "notify": r["mph"] >= self.notify_mph(), "notify_mph": self.notify_mph()})
         self.c.publish(f"{BASE}/last", msg, qos=1, retain=True)
         self.c.publish(f"{BASE}/car", msg, qos=1, retain=False)      # one message per car, for automations
         self.today()
+        self._csv(when, r, pic, kind, color)
+        self.chart_due = True
+        log(f"{r['mph']} mph, {r['direction']}, {r['lane']} lane" + (f", {what}" if what else ""))
+
+    HEAD = ["time", "mph", "direction", "lane", "picture", "type", "color"]
+
+    def _csv(self, when, r, pic, kind, color):
         try:
             os.makedirs(SHARE, exist_ok=True)
             path = f"{SHARE}/speeds.csv"
+            if os.path.exists(path):
+                with open(path, newline="") as f:
+                    head = next(csv.reader(f), [])
+                if head != self.HEAD:                       # older file: give it the new columns' names
+                    with open(path, newline="") as f:
+                        rows = list(csv.reader(f))[1:]
+                    with open(path + ".tmp", "w", newline="") as f:
+                        csv.writer(f).writerows([self.HEAD] + rows)
+                    os.replace(path + ".tmp", path)
             new = not os.path.exists(path)
             with open(path, "a", newline="") as f:
                 w = csv.writer(f)
                 if new:
-                    w.writerow(["time", "mph", "direction", "lane", "picture"])
-                w.writerow([when.strftime("%Y-%m-%d %H:%M:%S"), r["mph"], r["direction"], r["lane"], pic])
+                    w.writerow(self.HEAD)
+                w.writerow([when.strftime("%Y-%m-%d %H:%M:%S"), r["mph"], r["direction"], r["lane"], pic, kind or "", color or ""])
         except OSError as e:
             log("Could not write the log file:", e)
-        log(f"{r['mph']} mph, {r['direction']}, {r['lane']} lane")
 
 
 class Daylight:
@@ -237,7 +399,7 @@ class Daylight:
         return api(f"/core/api/states/{entity}")
 
     def __call__(self):
-        if TOKEN and time.time() > self.next:
+        if CAN_ASK_HA and time.time() > self.next:
             self.next = time.time() + 60
             try:
                 if self._state("sun.sun")["attributes"]["elevation"] < OPT["min_sun_elevation"]:
@@ -371,7 +533,7 @@ def watch(ha, daylight, tracker):
             now = time.monotonic()
             if now - beat > 60:
                 fps, seen, beat = seen / (now - beat), 0, now
-                ha.roll()
+                ha.tick()
                 if live and fps < 9:
                     ha.status(f"Video too slow ({fps:.0f} pictures a second)")
                 elif clock.trusted:
@@ -386,18 +548,19 @@ def main():
         log("Open the Configuration tab and enter the Blue Iris address, username and password, then start the app again.")
     ha, daylight, wait = HomeAssistant(), Daylight(), 5
     while True:
-        ha.roll()
+        ha.tick()
         if not daylight():
             ha.status(daylight.why)
             time.sleep(60)
             continue
-        tracker = SpeedTracker("calibration.json", OPT.get("far_lane_ft", 54.4), OPT.get("near_lane_ft", 55.0))
+        tracker = SpeedTracker(os.path.join(HERE, "calibration.json"), OPT.get("far_lane_ft", 54.4), OPT.get("near_lane_ft", 55.0))
         began = time.monotonic()
         try:
             why = watch(ha, daylight, tracker)
             if tracker.rejects:
                 log("Not counted:", tracker.rejects)
             if os.environ.get("TEST_FILE"):
+                ha.jobs.join()
                 time.sleep(1)
                 return
             if why == "night":

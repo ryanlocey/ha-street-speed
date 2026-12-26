@@ -1,5 +1,5 @@
 name: Street Speed
-version: "1.0.7"
+version: "1.0.8"
 slug: street_speed
 description: Measures the speed of passing cars using the Over-Garage camera
 arch:
@@ -24,6 +24,7 @@ options:
   near_lane_ft: 55
   alert_mph: 35
   notify_over_percent: 10
+  speed_limit_mph: 20
   keep_pictures_days: 30
   min_sun_elevation: 6
   pause_while_on: input_boolean.holiday_show
@@ -41,6 +42,9 @@ schema:
   near_lane_ft: float(30,100)
   alert_mph: int(5,90)
   notify_over_percent: int(0,100)
+  speed_limit_mph: int(5,90)
+  ai_url: str?
+  watchers_topic: str?
   keep_pictures_days: int(0,365)
   min_sun_elevation: int(-10,45)
   pause_while_on: str?

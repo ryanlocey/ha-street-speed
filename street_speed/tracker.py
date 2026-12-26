@@ -83,6 +83,7 @@ class SpeedTracker:
                 r = self._measure(tr["p"])
                 if r:
                     r["picture"] = tr.get("photo")
+                    r["color"] = vehicle_color(tr["pixels"]) if "pixels" in tr else None
                     done.append(r)
             else:
                 alive.append(tr)
@@ -99,6 +100,19 @@ class SpeedTracker:
         wide = b[1] - b[0]
         top, low = b[2] - max(80, 0.48 * wide) - 12, b[2] + 8
         tr["photo"] = frame[max(0, int(top * sy)):int(low * sy), max(0, int((b[0] - 15) * sx)):int((b[1] + 15) * sx)].copy()
+        # The vehicle's own pixels, for its color: what differs from the empty street, in the band
+        # between the windows and the wheels (shadows lie lower down, on the road).
+        crop = self._crop(frame)[:, b[0]:b[1]]
+        street = self.bg[:, b[0]:b[1]]
+        moved = cv2.absdiff(crop, street).max(axis=2) > 35
+        moved[b[2] - self.y0 + 1:] = False
+        cols = moved.any(axis=0)
+        if cols.sum() > 10:
+            top = np.where(cols, moved.argmax(axis=0), 0)
+            rows = np.arange(moved.shape[0])[:, None]
+            tall = b[2] - self.y0 - top
+            body = moved & (rows >= top + 0.45 * tall) & (rows <= top + 0.75 * tall)
+            tr["pixels"] = crop[body]
 
     # ---------- followed shape -> speed ----------
     def _no(self, why):
@@ -157,3 +171,24 @@ class SpeedTracker:
                 "direction": "right to left" if a > 0 else "left to right",
                 "lane": lane,
                 "time": float(p[near, 0].mean())}
+
+
+HUES = [("red", 0, 9), ("orange", 9, 20), ("yellow", 20, 35), ("green", 35, 85), ("blue", 85, 130), ("purple", 130, 165), ("red", 165, 181)]
+
+
+def vehicle_color(body):
+    """Main color of a vehicle from the BGR pixels of its body (N x 3)."""
+    if len(body) < 150:
+        return None
+    hsv = cv2.cvtColor(body.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(int)
+    h, sat, v = hsv.T
+    colored = (sat >= 50) & (v >= 35)          # very dark pixels have no reliable hue
+    shares = {}
+    for name, a, b in HUES:
+        shares[name] = shares.get(name, 0) + (colored & (h >= a) & (h < b)).mean()
+    best = max(shares, key=shares.get)
+    # A real paint color covers much of the body and is one hue, not the mix that low sun casts on dark paint.
+    if shares[best] >= 0.3 and shares[best] >= 0.65 * colored.mean():
+        return ("dark " if np.median(v[colored]) < 80 else "") + best
+    mid = np.median(v)
+    return "black" if mid < 50 else "dark gray" if mid < 95 else "silver/gray" if mid < 140 else "white"

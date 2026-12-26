@@ -1,0 +1,21 @@
+{
+  "blueiris_host": "localhost",
+  "blueiris_port": 81,
+  "camera": "overgarage",
+  "username": "BLUE IRIS USERNAME",
+  "password": "BLUE IRIS PASSWORD",
+  "far_lane_ft": 55,
+  "near_lane_ft": 54.7,
+  "alert_mph": 25,
+  "notify_over_percent": 10,
+  "speed_limit_mph": 20,
+  "keep_pictures_days": 30,
+  "min_sun_elevation": 6,
+  "pause_while_on": "input_boolean.holiday_show",
+  "ai_url": "http://localhost:32168",
+  "mqtt_host": "HOME ASSISTANT ADDRESS",
+  "mqtt_username": "MQTT USERNAME",
+  "mqtt_password": "MQTT PASSWORD",
+  "ha_url": "http://HOME ASSISTANT ADDRESS:8123",
+  "ha_token": "LONG-LIVED ACCESS TOKEN"
+}
