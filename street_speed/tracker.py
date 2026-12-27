@@ -14,6 +14,7 @@ class SpeedTracker:
     LANE_SPLIT_Y = 337
 
     def __init__(self, calibration, far_lane_ft=55.0, near_lane_ft=None):
+        self.detail = ""
         c = json.load(open(calibration))
         self.w, self.h = c["measured_width"], c["measured_height"]
         self.y0, self.y1 = c["band"]
@@ -119,12 +120,24 @@ class SpeedTracker:
         self.rejects[why] = self.rejects.get(why, 0) + 1
         return None
 
+    def _describe(self, info):
+        """One line about how each end of the vehicle was timed, for working out why cars are skipped."""
+        parts = []
+        for name, d in zip(("front", "back"), info):
+            if d is None:
+                parts.append(f"{name} -")
+                continue
+            parts.append(f"{name} {d['mph']:.1f} ({d['n']} pts, kept {d['kept']:.0%}, rms {d['rms']:.2f} ft, "
+                         f"gaps {d['gap_med'] * 1000:.0f}/{d['gap_max'] * 1000:.0f} ms)")
+        return "; ".join(parts)
+
     def _measure(self, pts):
         p = np.array(pts, float)
         span = self.hi - self.lo
         if p[:, 1].min() > self.hi or p[:, 2].max() < self.lo:
             return None                                   # never entered the measured stretch
-        fits, why = [], "did not cross the whole stretch"
+        fits, why, info = [], "did not cross the whole stretch", [None, None]
+        self.detail = ""
         for e in (0, 1):
             x = p[:, 1 + e]
             ok = (x > self.lo) & (x < self.hi)
@@ -141,8 +154,11 @@ class SpeedTracker:
                 keep = np.abs(slope * t + icpt - ft) < 2.0
                 if keep.sum() < 5:
                     break
-            good = (keep.sum() >= 5 and keep.mean() >= 0.6 and np.ptp(x[ok][keep]) >= 0.6 * span
-                    and np.sqrt(np.mean((slope * t[keep] + icpt - ft[keep]) ** 2)) <= 1.0)
+            rms = float(np.sqrt(np.mean((slope * t[keep] + icpt - ft[keep]) ** 2))) if keep.any() else 99.0
+            gaps = np.diff(t) if len(t) > 1 else np.array([0.0])
+            info[e] = {"mph": abs(slope) * FT_S_TO_MPH, "n": int(ok.sum()), "kept": float(keep.mean()), "rms": rms,
+                       "gap_med": float(np.median(gaps)), "gap_max": float(gaps.max())}
+            good = (keep.sum() >= 5 and keep.mean() >= 0.6 and np.ptp(x[ok][keep]) >= 0.6 * span and rms <= 1.0)
             if not good:
                 why = "did not move smoothly"
                 fits.append(None)
@@ -152,12 +168,15 @@ class SpeedTracker:
             a, b = fits[0][0], fits[1][0]
             if a * b <= 0 or abs(abs(a) - abs(b)) > 0.12 * max(abs(a), abs(b)):
                 if min(fits[0][1], fits[1][1]) >= 0.95:
+                    self.detail = self._describe(info)
                     return self._no("front and back disagreed")
                 a = b = (fits[0] if fits[0][1] > fits[1][1] else fits[1])[0]   # trust the cleaner end
         elif fits[0] or fits[1]:
             a = b = (fits[0] or fits[1])[0]                                       # only one end was clean
         else:
+            self.detail = self._describe(info)
             return self._no(why)
+        self.detail = self._describe(info)
         mid = (p[:, 1] + p[:, 2]) / 2
         near = (mid > 380) & (mid < 620)
         if not near.any():

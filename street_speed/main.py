@@ -14,6 +14,7 @@ import urllib.request
 from datetime import datetime, timedelta
 
 import av
+import numpy as np
 import cv2
 import paho.mqtt.client as mqtt
 
@@ -535,12 +536,29 @@ def watch(ha, daylight, tracker):
         v.thread_type = "SLICE"
         clock, used, first = Clock(), -1.0, []
         beat, seen = time.monotonic(), 0
+        # Timing report every 10 minutes: how evenly the camera's pictures arrive.
+        report, gaps, last_pts, wall0, pts0, decoded = time.monotonic(), [], None, None, None, 0
         ha.status("Checking the video")
         for frame in box.decode(v):
             if len(first) < 8:
                 first.append("none" if frame.time is None else f"{frame.time:.2f}")
                 if len(first) == 8:
                     log(f"Video is {frame.width}x{frame.height} {v.codec_context.name}, first timestamps:", " ".join(first))
+            if frame.time is not None:
+                if last_pts is not None:
+                    gaps.append(frame.time - last_pts)
+                if wall0 is None:
+                    wall0, pts0 = time.monotonic(), frame.time
+                last_pts = frame.time
+            decoded += 1
+            if live and time.monotonic() - report > 600 and gaps:
+                g = np.array(gaps)
+                wall = time.monotonic() - wall0
+                log(f"Timing: {decoded / (time.monotonic() - report):.1f} pictures/s from the camera, gaps median "
+                    f"{np.median(g) * 1000:.0f} ms, 95% under {np.percentile(g, 95) * 1000:.0f} ms, longest "
+                    f"{g.max() * 1000:.0f} ms, {np.mean(g <= 0) * 100:.0f}% repeated or backwards; camera clock "
+                    f"{(last_pts - pts0) / wall:.3f}x real time; using {clock.mode} times")
+                report, gaps, decoded = time.monotonic(), [], 0
             got = clock(frame.time, time.monotonic() if live else frame.time)
             if got is None:
                 continue
@@ -553,10 +571,12 @@ def watch(ha, daylight, tracker):
             before = dict(tracker.rejects)
             for r in tracker.process(t, frame.to_ndarray(format="bgr24")):
                 if clock.trusted or not live:
+                    if tracker.detail:
+                        log(f"  measured {r['mph']} mph from: {tracker.detail}")
                     ha.car(r)
             for why, n in tracker.rejects.items():
                 if n > before.get(why, 0):
-                    log("Skipped a vehicle:", why)
+                    log("Skipped a vehicle:", why + (f" [{tracker.detail}]" if tracker.detail and why != "did not cross the whole stretch" else ""))
             if clock.trusted and ha.status_now == "Checking the video":
                 log(f"Ready, using {clock.mode} times")
                 ha.status("Watching")
