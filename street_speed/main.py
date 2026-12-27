@@ -31,6 +31,15 @@ os.makedirs(DATA, exist_ok=True)
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
 HA_URL, HA_TOKEN = (OPT.get("ha_url") or "").rstrip("/"), OPT.get("ha_token") or ""
 CAN_ASK_HA = bool(TOKEN or (HA_URL and HA_TOKEN))
+
+if os.name == "nt":
+    # Windows starts scheduled tasks at below-normal priority, so a busy Blue Iris PC starves the video
+    # reading. The app itself needs little; asking for a bit more than normal keeps it at full speed.
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x8000)
+    except Exception:
+        pass
 BASE = "street_speed"
 LOOK_FPS = 13          # half the camera's pictures: just as accurate, easier on the Pi
 
@@ -327,7 +336,7 @@ class HomeAssistant:
         if not self.ai_url or self.ai_url == "off" or jpg is None:
             return None
         try:
-            return extras.ai_type(self.ai_url, jpg.tobytes())
+            return extras.ai_type(self.ai_url, jpg.tobytes(), timeout=10)
         except Exception as e:
             if time.time() - self.ai_told > 3600:
                 log(f"Could not ask the AI at {self.ai_url} for the vehicle type:", type(e).__name__, e)

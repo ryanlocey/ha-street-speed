@@ -1,5 +1,5 @@
 name: Street Speed
-version: "1.0.9"
+version: "1.0.10"
 slug: street_speed
 description: Measures the speed of passing cars using the Over-Garage camera
 arch:
