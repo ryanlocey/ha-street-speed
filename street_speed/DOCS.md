@@ -10,6 +10,7 @@ Measures the speed of cars crossing the Over-Garage camera's view and saves a pi
 - **speed_limit_mph**: drawn as a line on the speeds chart.
 - **ai_url**: optional. Where CodeProject.AI runs, for the vehicle type (car, truck, bus, motorcycle, bicycle). Empty means port 32168 on the Blue Iris computer. `off` turns it off. Bicycles and people under 20 mph are left out of the counts.
 - **watchers_topic**: optional. The MQTT topic Blue Iris posts show watchers to (default `show/watchers`). Each message while the show is on adds one to "Show watchers tonight" or "People watching the show tonight". A night runs noon to noon.
+- **slow_topic**: optional. A second Blue Iris topic (default `show/slow`) for vehicles that slowed down for the show; counted in "Cars that slowed for the show tonight".
 - **keep_pictures_days**: older pictures are deleted. 0 turns pictures off. The list of speeds is always kept.
 - **min_sun_elevation**: pauses when the sun is lower than this, in degrees. Low sun, headlights and shadows cause false readings.
 - **pause_while_on**: an entity that pauses measuring while it is on, such as the light show switch. Leave empty to never pause.
@@ -23,7 +24,7 @@ Measures the speed of cars crossing the Over-Garage camera's view and saves a pi
 - Color comes from the picture. Very dark paint (dark green, navy in shade) often reads as black.
 
 ## Running on another computer
-The same code runs on its own, for example on the Blue Iris PC, which takes the work off the Home Assistant computer. See `windows/README.md`. Stop this app in Home Assistant first: both cannot run at once.
+The same code runs on its own, for example on the Blue Iris PC, which takes the work off the Home Assistant computer. See `windows/README.md`. Stop this app in Home Assistant first: both cannot run at once. Running on its own, it restarts by itself within a minute when its files or options.json change.
 
 ## Limits
 - Speeds are estimates for your own interest, not for enforcement.

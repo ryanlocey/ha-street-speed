@@ -1,5 +1,5 @@
 name: Street Speed
-version: "1.0.8"
+version: "1.0.9"
 slug: street_speed
 description: Measures the speed of passing cars using the Over-Garage camera
 arch:
@@ -45,6 +45,7 @@ schema:
   speed_limit_mph: int(5,90)
   ai_url: str?
   watchers_topic: str?
+  slow_topic: str?
   keep_pictures_days: int(0,365)
   min_sun_elevation: int(-10,45)
   pause_while_on: str?

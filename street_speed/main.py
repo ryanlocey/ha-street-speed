@@ -115,6 +115,7 @@ class HomeAssistant:
         "p85": ("85% of cars at or under today", "mph", "mdi:speedometer-slow", "{{ value_json.p85 }}", "today"),
         "show_vehicles": ("Show watchers tonight", "vehicles", "mdi:car-side", "{{ value_json.vehicles }}", "show"),
         "show_people": ("People watching the show tonight", "people", "mdi:account-group", "{{ value_json.people }}", "show"),
+        "show_slowed": ("Cars that slowed for the show tonight", "vehicles", "mdi:car-clock", "{{ value_json.slowed | default(0) }}", "show"),
         "status": ("Status", None, "mdi:cctv", "{{ value }}", "status"),
     }
 
@@ -128,6 +129,9 @@ class HomeAssistant:
         self.c.will_set(f"{BASE}/available", "offline", retain=True)
         self.c.on_connect = self._connected
         self.c.on_message = self._message
+        self.WATCHERS = OPT.get("watchers_topic", "show/watchers")
+        self.SLOW = OPT.get("slow_topic", "show/slow")
+        self.code = self._code_stamp()
         self.day, self.speeds = self._load()
         self.show = self._load_show()
         self.status_now = "Starting"
@@ -173,7 +177,8 @@ class HomeAssistant:
                 p["availability_topic"] = f"{BASE}/available"
             if unit:
                 p["unit_of_measurement"] = unit
-                p["state_class"] = "measurement"
+                # The daily car count only goes up until midnight, so Home Assistant can chart cars per hour from it.
+                p["state_class"] = "total_increasing" if key == "count" else "measurement"
             if key == "speed":
                 p["json_attributes_topic"] = f"{BASE}/last"
             c.publish(f"homeassistant/sensor/{BASE}/{key}/config", json.dumps(p), qos=1, retain=True)
@@ -189,8 +194,9 @@ class HomeAssistant:
         self.today()
         self._show_publish()
         c.publish(f"{BASE}/status", self.status_now, retain=True)
-        if OPT.get("watchers_topic", "show/watchers"):
-            c.subscribe(OPT.get("watchers_topic", "show/watchers"), qos=1)
+        for t in (self.WATCHERS, self.SLOW):
+            if t:
+                c.subscribe(t, qos=1)
         self.chart_due = True
 
     def status(self, text):
@@ -219,11 +225,21 @@ class HomeAssistant:
             self._tidy()
             self.chart_due = True
         if self.show["night"] != self._night():
-            self.show = {"night": self._night(), "vehicles": 0, "people": 0, "last": None}
+            self.show = {"night": self._night(), "vehicles": 0, "people": 0, "slowed": 0, "last": None}
             self._show_save()
             self._show_publish()
 
+    @staticmethod
+    def _code_stamp():
+        names = ("main.py", "tracker.py", "extras.py", "calibration.json", "options.json")
+        return [os.path.getmtime(os.path.join(HERE, n)) if os.path.exists(os.path.join(HERE, n)) else 0 for n in names]
+
     def _tick(self):
+        if ALONE and self._code_stamp() != self.code:
+            # New files or settings were copied in: stop, and start.bat starts the new version in 30 seconds.
+            log("The app's files or settings changed, restarting")
+            self.c.publish(f"{BASE}/available", "offline", qos=1, retain=True).wait_for_publish(5)
+            os._exit(0)
         self._roll()
         if self.chart_due and time.time() - self.chart_at > 600:
             self.chart_due, self.chart_at = False, time.time()
@@ -244,7 +260,7 @@ class HomeAssistant:
                 return d
         except (OSError, ValueError, KeyError):
             pass
-        return {"night": self._night(), "vehicles": 0, "people": 0, "last": None}
+        return {"night": self._night(), "vehicles": 0, "people": 0, "slowed": 0, "last": None}
 
     def _show_save(self):
         tmp = f"{DATA}/show.tmp"
@@ -256,9 +272,9 @@ class HomeAssistant:
         self.c.publish(f"{BASE}/show", json.dumps(self.show), qos=1, retain=True)
 
     def _message(self, c, userdata, msg):
-        self.jobs.put(("_watcher", msg.payload.decode("utf-8", "replace")))
+        self.jobs.put(("_watcher", msg.payload.decode("utf-8", "replace"), msg.topic == self.SLOW))
 
-    def _watcher(self, text):
+    def _watcher(self, text, slow=False):
         """Blue Iris says what it saw, like "car:90%" or "person:85%"."""
         pause = (OPT.get("pause_while_on") or "").strip()
         if pause and CAN_ASK_HA:
@@ -269,14 +285,19 @@ class HomeAssistant:
                 log(f"Could not read {pause}:", type(e).__name__)
         self._roll()
         text = text.lower()
-        kind = "people" if "person" in text else "vehicles" if any(w in text for w in ("car", "truck", "bus", "vehicle", "motorcycle")) else None
+        vehicle = any(w in text for w in ("car", "truck", "bus", "vehicle", "motorcycle"))
+        if slow:                       # from the "slowed down" camera: vehicles only
+            kind = "slowed" if vehicle else None
+        else:
+            kind = "people" if "person" in text else "vehicles" if vehicle else None
         if not kind:
             return
-        self.show[kind] += 1
+        self.show[kind] = self.show.get(kind, 0) + 1
         self.show["last"] = datetime.now().astimezone().isoformat(timespec="seconds")
         self._show_save()
         self._show_publish()
-        log(f"Show watcher: {kind[:-1] if kind == 'vehicles' else 'person'} ({self.show['vehicles']} vehicles, {self.show['people']} people tonight)")
+        what = {"vehicles": "vehicle stopped", "people": "person", "slowed": "vehicle slowed down"}[kind]
+        log(f"Show watcher: {what} ({self.show['vehicles']} stopped, {self.show.get('slowed', 0)} slowed, {self.show['people']} people tonight)")
 
     def _save(self):
         tmp = f"{DATA}/today.tmp"
