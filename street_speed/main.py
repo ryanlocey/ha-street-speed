@@ -517,12 +517,10 @@ class Clock:
             if self.ref is None:
                 self.ref = (t, wall)
             gone = wall - self.ref[1]
-            if gone >= self.PROVE:
-                off_by = abs((t - self.ref[0]) - gone)
-                self.trusted = off_by < 0.01 * gone + 0.7
-                if off_by > 0.03 * gone + 1.0:
-                    self._arrival(wall, f"the stream's clock runs at {(t - self.ref[0]) / gone:.2f}x real time")
-                    smooth = False
+            if gone >= self.PROVE and not self.trusted:
+                # Only a first check. A busy computer that falls behind the video also makes the camera
+                # clock look slow, so a mismatch here is no reason to give up on the camera's own times.
+                self.trusted = True
         self.t, self.w = t, wall
         return t, smooth
 
@@ -533,11 +531,12 @@ def watch(ha, daylight, tracker):
     opts = {"rtsp_transport": "tcp"} if src.startswith("rtsp") else {}
     with av.open(src, options=opts, timeout=(15, 15)) as box:
         v = box.streams.video[0]
-        v.thread_type = "SLICE"
+        v.thread_type = "AUTO"                         # spread decoding over the cores
         clock, used, first = Clock(), -1.0, []
         beat, seen = time.monotonic(), 0
         # Timing report every 10 minutes: how evenly the camera's pictures arrive.
         report, gaps, last_pts, wall0, pts0, decoded = time.monotonic(), [], None, None, None, 0
+        behind_ref, skipped_late = None, 0
         ha.status("Checking the video")
         for frame in box.decode(v):
             if len(first) < 8:
@@ -557,14 +556,27 @@ def watch(ha, daylight, tracker):
                 log(f"Timing: {decoded / (time.monotonic() - report):.1f} pictures/s from the camera, gaps median "
                     f"{np.median(g) * 1000:.0f} ms, 95% under {np.percentile(g, 95) * 1000:.0f} ms, longest "
                     f"{g.max() * 1000:.0f} ms, {np.mean(g <= 0) * 100:.0f}% repeated or backwards; camera clock "
-                    f"{(last_pts - pts0) / wall:.3f}x real time; using {clock.mode} times")
-                report, gaps, decoded = time.monotonic(), [], 0
+                    f"{(last_pts - pts0) / wall:.3f}x real time; using {clock.mode} times; "
+                    f"{skipped_late} pictures skipped to keep up")
+                report, gaps, decoded, skipped_late = time.monotonic(), [], 0, 0
             got = clock(frame.time, time.monotonic() if live else frame.time)
             if got is None:
                 continue
             t, smooth = got
             if not smooth:
                 tracker.tracks = []                       # never time a car across a break
+                behind_ref = None
+            # Falling behind the live video: skip pictures until caught up, rather than timing cars late.
+            if live and clock.mode == "camera":
+                wall_now = time.monotonic()
+                if behind_ref is None:
+                    behind_ref = (t, wall_now)
+                behind = (wall_now - behind_ref[1]) - (t - behind_ref[0])
+                if behind < 0:
+                    behind_ref = (t, wall_now)            # running ahead just means it caught up
+                elif behind > 0.5:
+                    skipped_late += 1
+                    continue
             if t - used < 1 / LOOK_FPS - 0.004:
                 continue
             used, seen = t, seen + 1
