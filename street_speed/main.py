@@ -42,7 +42,7 @@ if os.name == "nt":
     except Exception:
         pass
 BASE = "street_speed"
-LOOK_FPS = 13          # half the camera's pictures: just as accurate, easier on the Pi
+LOOK_FPS = 8           # a third of the camera's pictures: the test clips time the same as at 25 a second
 
 
 def log(*a):
@@ -534,7 +534,7 @@ def watch(ha, daylight, tracker):
         v.thread_type = "AUTO"                         # spread decoding over the cores
         clock, used, first = Clock(), -1.0, []
         beat, seen = time.monotonic(), 0
-        # Timing report every 10 minutes: how evenly the camera's pictures arrive.
+        # Timing report every hour: how evenly the camera's pictures arrive.
         report, gaps, last_pts, wall0, pts0, decoded = time.monotonic(), [], None, None, None, 0
         behind_ref, skipped_late = None, 0
         ha.status("Checking the video")
@@ -550,7 +550,7 @@ def watch(ha, daylight, tracker):
                     wall0, pts0 = time.monotonic(), frame.time
                 last_pts = frame.time
             decoded += 1
-            if live and time.monotonic() - report > 600 and gaps:
+            if live and time.monotonic() - report > 3600 and gaps:
                 g = np.array(gaps)
                 wall = time.monotonic() - wall0
                 log(f"Timing: {decoded / (time.monotonic() - report):.1f} pictures/s from the camera, gaps median "
@@ -583,12 +583,10 @@ def watch(ha, daylight, tracker):
             before = dict(tracker.rejects)
             for r in tracker.process(t, frame.to_ndarray(format="bgr24")):
                 if clock.trusted or not live:
-                    if tracker.detail:
-                        log(f"  measured {r['mph']} mph from: {tracker.detail}")
                     ha.car(r)
             for why, n in tracker.rejects.items():
                 if n > before.get(why, 0):
-                    log("Skipped a vehicle:", why + (f" [{tracker.detail}]" if tracker.detail and why != "did not cross the whole stretch" else ""))
+                    log("Skipped a vehicle:", why)
             if clock.trusted and ha.status_now == "Checking the video":
                 log(f"Ready, using {clock.mode} times")
                 ha.status("Watching")
@@ -596,7 +594,7 @@ def watch(ha, daylight, tracker):
             if now - beat > 60:
                 fps, seen, beat = seen / (now - beat), 0, now
                 ha.tick()
-                if live and fps < 9:
+                if live and fps < 6:
                     ha.status(f"Video too slow ({fps:.0f} pictures a second)")
                 elif clock.trusted:
                     ha.status("Watching")
